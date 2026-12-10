@@ -29,14 +29,41 @@ def times(row):
     a,b = [datetime.fromisoformat(row[k]) for k in ('etb','departure')]
     return dict(ETB=a,ETC=a+timedelta(minutes=30),ETCplt=b-timedelta(hours=3),ETD=b-timedelta(hours=2,minutes=30))
 
+def parse_closing(value):
+    value = str(value or '').strip()
+    try: return datetime.fromisoformat(value)
+    except ValueError: pass
+    for fmt in ('%d %b %Y, %H:%M', '%d %B %Y, %H:%M', '%d/%m/%Y %H:%M', '%d %b %Y %H:%M'):
+        try: return datetime.strptime(value, fmt)
+        except ValueError: pass
+    raise ValueError('Closing must include date and time')
+
+def format_date(value):
+    return value.strftime('%d %b %Y, %H:%M')
+
+def format_qc(value):
+    value = str(value or '').strip()
+    if not value: return ''
+    match = re.fullmatch(r'(\d+)\s*/\s*(\d+)\s*(?:units)?', value, re.I)
+    return f'{match[1]}/{match[2]} units' if match else value
+
 def email_body(r):
-    t=times(r)
-    schedule='\n'.join(f'{k}: {v:%d %B %Y, %H:%M}' for k,v in t.items())
-    return f'''Dear Colleagues,\n\nHerewith we send to you the result meeting of your Good Vessel as follow:\n\n{r['vessel']}\n\nWharf Meter: {r['wharf']}\nEx. Vessel: {r['ex_vessel']}\nBerth: {r['berth']}\nDirection: {r['direction']}\n\n{schedule}\nClosing: {r['closing']}\n\nDisch/Load: {r['discharge']:,}/{r['load']:,}\nTotal: {r['discharge']+r['load']:,}\nQC Deploy: {r['qc']}\n\nThanks for your kind attention and you cooperation, please do not hesitate to contact us for further details.\n\nBest Regards,'''
+    try: schedule = [(k,format_date(v)) for k,v in times(r).items()]
+    except (ValueError, TypeError): schedule = [(k,'Invalid date') for k in ('ETB','ETC','ETCplt','ETD')]
+    try: closing = format_date(parse_closing(r.get('closing')))
+    except ValueError: closing = r.get('closing','')
+    groups = [[('Wharf Meter',r['wharf']),('Ex. Vessel',r['ex_vessel']),('Berth',r['berth']),('Direction',r['direction'])],schedule+[('Closing',closing)],[('Disch/Load',f"{r['discharge']:,}/{r['load']:,}"),('Total',f"{r['discharge']+r['load']:,}"),('QC Deploy',format_qc(r.get('qc')))]]
+    details = '\n\n'.join('\n'.join(f'{k:<12}: {v}' for k,v in group) for group in groups)
+    return f"Dear Colleagues,\n\nHerewith we send to you the result meeting of your Good Vessel as follow:\n\n{r['vessel']}\n\n{details}\n\nThanks for your kind attention and you cooperation, please do not hesitate to contact us for further details.\n\nBest Regards,"
 
 def validate(r):
     errors=[k for k in ('vessel','shipping_line','wharf','berth','direction','closing') if not str(r.get(k,'')).strip()]
     if r['direction'] not in DIRECTIONS: errors.append('invalid direction')
-    if times(r)['ETD'] < times(r)['ETC']: errors.append('departure before commencement')
+    try:
+        if times(r)['ETD'] < times(r)['ETC']: errors.append('departure before commencement')
+    except (ValueError, TypeError): errors.append('invalid schedule')
+    try: parse_closing(r.get('closing'))
+    except ValueError: errors.append('invalid closing date/time')
+    if r.get('qc') and not re.fullmatch(r'\d+/\d+ units', format_qc(r['qc'])): errors.append('QC must be #/# units')
     if min(r['discharge'],r['load'])<0: errors.append('negative volume')
     return errors
