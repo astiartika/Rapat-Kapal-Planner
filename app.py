@@ -1,4 +1,5 @@
-import hashlib, json, re, hmac
+import hashlib, json, re, hmac, smtplib, ssl
+from email.message import EmailMessage
 import streamlit as st
 import requests, msal
 from supabase import create_client
@@ -40,6 +41,24 @@ def send_graph(to,cc,subject,body):
     from urllib.parse import quote
     response=requests.post('https://graph.microsoft.com/v1.0/users/'+quote(g['sender'],safe='')+'/sendMail',headers={'Authorization':'Bearer '+token['access_token']},json={'message':{'subject':subject,'body':{'contentType':'Text','content':body},'toRecipients':[{'emailAddress':{'address':x}} for x in to],'ccRecipients':[{'emailAddress':{'address':x}} for x in cc]},'saveToSentItems':True},timeout=30)
     return response.status_code
+
+def provider_ready(provider):
+    section = st.secrets.get('gmail' if provider == 'gmail' else 'graph', {})
+    fields = ('sender', 'app_password') if provider == 'gmail' else ('sender', 'tenant_id', 'client_id', 'client_secret')
+    return all(str(section.get(k, '')).strip() for k in fields)
+
+def send_gmail(to, cc, subject, body):
+    g = st.secrets['gmail']
+    msg = EmailMessage()
+    msg['From'] = g['sender']
+    msg['To'] = ', '.join(to)
+    if cc: msg['Cc'] = ', '.join(cc)
+    msg['Subject'] = subject
+    msg.set_content(body)
+    with smtplib.SMTP_SSL('smtp.gmail.com', 465, context=ssl.create_default_context(), timeout=30) as smtp:
+        smtp.login(g['sender'], g['app_password'].replace(' ', ''))
+        refused = smtp.send_message(msg)
+    return ('unknown', 'Some recipients refused; verify before retrying') if refused else ('accepted', 'Accepted by Gmail SMTP')
 
 if page=='Dashboard':
     a,b,c=st.columns(3)
@@ -101,32 +120,55 @@ elif page in ('Vessel Review','Email Distribution'):
                 except ValueError: st.error('Invalid date/time format')
         st.write('Calculated schedule',times(rec['data'])); st.code(email_body(rec['data']),language=None)
     else:
-        m=mappings(); live=st.toggle('Live sending',value=False); jobs=[]
+        m = mappings(); jobs = []
+        config = st.secrets.get('email', {})
+        providers = ['gmail', 'outlook']
+        default = config.get('default_provider', 'gmail')
+        provider = st.radio('Email provider', providers, index=providers.index(default) if default in providers else 0, format_func=lambda p: 'Gmail' if p == 'gmail' else 'Microsoft Outlook', horizontal=True)
+        ready = provider_ready(provider)
+        enabled = config.get('live_enabled', False) is True
+        section = st.secrets.get('gmail' if provider == 'gmail' else 'graph', {})
+        st.caption('Sender: ' + str(section.get('sender', '') or 'Not configured'))
+        st.info('Credentials configured (not verified)' if ready else 'Provider not configured')
+        live = st.toggle('Live sending', value=False, disabled=not (ready and enabled))
+        if not enabled: st.caption('Live sending disabled in Streamlit Secrets.')
         for rec in records:
-            r=rec['data']; mapping=m.get(r['shipping_line']); errors=validate(r)
+            r = rec['data']; mapping = m.get(r['shipping_line'], {}); errors = validate(r)
             with st.expander(r['vessel']+' | '+r['shipping_line']):
-                st.write('To:',mapping['recipients'] if mapping else 'Not configured'); st.write('CC:',mapping['cc'] if mapping else [])
-                st.code(email_body(r),language=None)
-                if errors or not mapping or not r.get('reviewed'): st.warning('Not ready: '+', '.join(errors+([] if mapping else ['recipient mapping'])+([] if r.get('reviewed') else ['review required'])))
-                elif st.checkbox('Include vessel',value=True,key='pick'+rec['id']): jobs.append((rec,mapping))
-        confirm=st.checkbox('I verified the vessel details and recipients') if live else False
-        if st.button('Send selected emails' if live else 'Run dry test',disabled=not jobs or (live and not confirm)):
-            for rec,mapping in jobs:
+                to = st.text_area('To', '\n'.join(mapping.get('recipients', [])), key='to'+rec['id'])
+                cc = st.text_area('CC (optional)', '\n'.join(mapping.get('cc', [])), key='cc'+rec['id'])
+                try:
+                    recipients = addresses(to); copies = addresses(cc)
+                    if not recipients: errors.append('To required')
+                except ValueError:
+                    recipients = []; copies = []; errors.append('Invalid email address')
+                if not r.get('reviewed'): errors.append('Review required')
+                st.code(email_body(r), language=None)
+                if errors: st.warning('Not ready: '+', '.join(errors))
+                picked = st.checkbox('Include vessel', value=False, disabled=bool(errors), key='pick'+rec['id'])
+                if picked and not errors: jobs.append((rec, dict(recipients=recipients, cc=copies)))
+        st.caption(f'{len(jobs)} vessel(s) selected')
+        confirm = st.checkbox('I verified the vessel details and recipients') if live else False
+        if st.button('Send selected emails' if live else 'Run dry test', disabled=not jobs or (live and not confirm)):
+            for rec, mapping in jobs:
                 r=rec['data']; subject=f"Meeting Result - {r['vessel']} - {r['voyage']}"; body=email_body(r)
                 if not live: st.success('Dry run only: '+subject); continue
+                if not (enabled and ready and confirm): st.error('Live sending not authorized'); break
                 payload=dict(vessel_id=rec['id'],recipients=mapping['recipients'],cc=mapping['cc'],subject=subject,body=body)
-                # Unique content key; claim before external send to prevent concurrent duplicates.
                 key=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
                 try: db.table('email_logs').insert(dict(id=key,status='pending',**payload)).execute()
                 except Exception: st.warning('Could not claim send (duplicate or database error): '+subject); continue
                 try:
-                    status=send_graph(mapping['recipients'],mapping['cc'],subject,body)
-                    result='accepted' if status==202 else 'rejected'; detail=f'HTTP {status}'
+                    if provider == 'gmail': result, detail = send_gmail(mapping['recipients'],mapping['cc'],subject,body)
+                    else:
+                        status=send_graph(mapping['recipients'],mapping['cc'],subject,body)
+                        result='accepted' if status==202 else 'rejected'; detail=f'Outlook HTTP {status}'
                 except Exception: result='unknown'; detail='Authentication or transport error; verify before retrying'
-                try: db.table('email_logs').update(dict(status=result,detail=detail)).eq('id',key).execute()
+                try: db.table('email_logs').update(dict(status=result,detail=provider+': '+detail)).eq('id',key).execute()
                 except Exception: st.error('Log update failed; check Sent Items before retrying'); continue
-                if result=='accepted': st.success(subject+' accepted by Outlook')
+                if result=='accepted': st.success(subject+' accepted by '+provider)
                 else: st.error(subject+' — '+detail)
+
 else:
     st.subheader('Email history'); st.dataframe(fetch('email_logs'))
     st.subheader('Upload history'); st.dataframe(fetch('upload_history'))
