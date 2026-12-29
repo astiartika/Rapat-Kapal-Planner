@@ -1,0 +1,13 @@
+.login-card { background:#FFFFFF; padding:2.2rem 2rem; border-radius:16px; border:1px solid #E2E8F0; box-shadow:0 12px 28px rgba(0,43,91,0.08); text-align:center; margin-top:3rem; }
+.login-title { font-size:1.55rem; font-weight:700; color:#0F172A; margin-bottom:0.25rem; }
+.login-subtitle { font-size:0.9rem; color:#64748B; margin-bottom:1.2rem; }
+.hero-banner { background:linear-gradient(135deg,#002B5B 0%,#0056B3 100%); padding:1.6rem 2rem; border-radius:14px; color:#FFFFFF; margin-bottom:1.4rem; box-shadow:0 8px 20px rgba(0,43,91,0.14); }
+.hero-banner h1 { color:#FFFFFF; font-size:1.7rem; margin:0; font-weight:700; }
+.hero-banner p { color:#DBEAFE; margin:0.35rem 0 0 0; font-size:0.92rem; }
+.metric-card { background:#FFFFFF; padding:1.2rem 1.4rem; border-radius:12px; border:1px solid #E2E8F0; border-top:4px solid #0056B3; box-shadow:0 4px 12px rgba(15,23,42,0.04); }
+.metric-label { font-size:0.78rem; font-weight:700; text-transform:uppercase; color:#64748B; letter-spacing:0.04em; }
+.metric-value { font-size:2rem; font-weight:800; color:#0F172A; margin-top:0.25rem; }
+.workflow-box { background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px; padding:1rem 1.2rem; display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center; }
+.step-badge { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; padding:0.45rem 0.9rem; border-radius:999px; font-size:0.85rem; font-weight:600; }
+.step-arrow { color:#94A3B8; font-weight:700; }
+div.stButton > button { border-radius:8px; font-weight:600; }
